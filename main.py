@@ -59,7 +59,7 @@ def resolve_product_name(body: dict) -> str:
     return "Nitro"
 
 # =========================================================
-# Bot 初期化（ここが今回の修正ポイント！）
+# Bot 初期化
 # =========================================================
 intents = discord.Intents.default()
 intents.message_content = True
@@ -67,10 +67,12 @@ bot = commands.Bot(command_prefix="!", intents=intents)
 
 @bot.event
 async def on_ready():
+    print(f"[MAIN] Logged in as {bot.user} ({bot.user.id})")
     try:
         synced = await bot.tree.sync()
-        print(f"[MAIN] Logged in as {bot.user} ({bot.user.id})")
-        print(f"[MAIN] Synced {len(synced)} slash commands.")
+        print(f"[MAIN] Synced {len(synced)} slash commands globally:")
+        for cmd in synced:
+            print(f"  - /{cmd.name}: {cmd.description}")
     except Exception as e:
         print(f"[MAIN] Sync failed: {e}")
 
@@ -114,93 +116,48 @@ async def codelist(interaction: discord.Interaction):
     extra = "" if len(unused) <= 50 else f"\n...他 {len(unused) - 50} 件"
     await interaction.response.send_message(f"**未使用コード ({len(unused)})**\n{lines}{extra}", ephemeral=True)
 
-@bot.tree.command(name="redeemcodeclaim", description="スナイプで貯まったコードをすぐ引き換え")
-@app_commands.describe(token="自分のアカウントのトークン", amount="引き換える最大件数（省略時は全件）")
-async def redeemcodeclaim(interaction: discord.Interaction, token: str, amount: int = 0):
+@bot.tree.command(name="redeemcodeclaim", description="トークンとギフトコードを手動で待機列に追加")
+@app_commands.describe(
+    token="自分のアカウントのトークン（本人のみ表示）",
+    code="引き換えたいギフトコード（例: xxxx または https://discord.gift/xxxx）"
+)
+async def redeemcodeclaim(interaction: discord.Interaction, token: str, code: str):
     await interaction.response.defer(ephemeral=True, thinking=True)
-    token = token.strip()
-    if token.lower().startswith("bot "): token = token[4:].strip()
     
-    with open(TOKEN_FILE, "w") as f: f.write(token)
+    # トークンの整形
+    token = token.strip()
+    if token.lower().startswith("bot "):
+        token = token[4:].strip()
+    
+    # スナイパー用にトークンを保存
+    with open(TOKEN_FILE, "w") as f:
+        f.write(token)
 
+    # ギフトコードの整形（URL形式や余計な文字を除去）
+    c = code.strip().replace("discord.gift/", "").replace("https://", "").strip("/")
+    if not c:
+        await interaction.followup.send("⚠️ 有効なギフトコードを入力してください。", ephemeral=True)
+        return
+
+    # 待機列（codes.json）に追加
     store = load_json(CODE_STORE, {})
-    pool = [c for c, v in store.items() if v.get("kind") == "gift" and v.get("status") == "unused"]
-    if not pool:
-        await interaction.followup.send("⚠️ プールに未使用コードがありません。収集が進むのを待ってください。", ephemeral=True)
+    if c in store:
+        await interaction.followup.send(f"⚠️ コード `{c[:6]}...` は既に待機列に登録されています。", ephemeral=True)
         return
 
-    gift_codes = pool[:amount] if amount > 0 else pool
-    headers = {"Authorization": token, "Content-Type": "application/json", "User-Agent": DEFAULT_UA}
-    results, success_count = [], 0
+    store[c] = {
+        "kind": "gift",
+        "status": "unused",
+        "source": f"manual_by:{interaction.user.id}",
+        "found_at": discord.utils.utcnow().isoformat(),
+    }
+    save_json(CODE_STORE, store)
 
-    try:
-        async with aiohttp.ClientSession() as session:
-            username, user_id = "unknown", None
-            try:
-                async with session.get(USER_ME_URL, headers=headers, timeout=aiohttp.ClientTimeout(total=10)) as uresp:
-                    if uresp.status == 200:
-                        u = await uresp.json()
-                        username, user_id = u.get("username", "unknown"), u.get("id")
-                    elif uresp.status == 401:
-                        await interaction.followup.send("❌ トークンが無効です", ephemeral=True)
-                        return
-            except Exception: pass
-
-            for c in gift_codes:
-                start = time.perf_counter()
-                status, body = None, {}
-                try:
-                    async with session.post(REDEEM_URL.format(code=c), headers=headers, json={}, timeout=aiohttp.ClientTimeout(total=10)) as resp:
-                        status = resp.status
-                        try: body = await resp.json()
-                        except Exception: body = {"raw": await resp.text()}
-                except Exception as e:
-                    body, status = {"error": str(e)}, -1
-
-                elapsed = time.perf_counter() - start
-                product_name = resolve_product_name(body) if status == 200 else None
-                results.append((c, status, body, elapsed, product_name))
-
-                store = load_json(CODE_STORE, {})
-                if c in store:
-                    if status == 200:
-                        store[c].update({"status": "used", "redeemed_by": username, "redeemed_at": discord.utils.utcnow().isoformat(), "product": product_name})
-                        success_count += 1
-                    elif status == 429:
-                        wait = float(body.get("retry_after", 1.0))
-                        await discord.utils.sleep_until(discord.utils.utcnow() + datetime.timedelta(seconds=wait))
-                    elif status == 404:
-                        store[c]["status"] = "invalid"
-                    elif status == 401:
-                        store[c].update({"status": "failed", "last_status": status})
-                        save_json(CODE_STORE, store)
-                        await interaction.followup.send("❌ トークンが無効になったため中断します。", ephemeral=True)
-                        return
-                    else:
-                        store[c].update({"status": "failed", "last_status": status})
-                    save_json(CODE_STORE, store)
-    except Exception as e:
-        await interaction.followup.send(f"⚠️ エラー: `{e}`", ephemeral=True)
-        return
-
-    summary_lines = []
-    for i, (c, status, body, elapsed, product_name) in enumerate(results, start=1):
-        if status == 200: summary_lines.append(f"{i}. ✅ `{c[:6]}...` → `{product_name}` ({elapsed:.2f}s)")
-        elif status == 404: summary_lines.append(f"{i}. ❌ `{c[:6]}...` → 無効/期限切れ")
-        elif status == 429: summary_lines.append(f"{i}. ⏳ `{c[:6]}...` → レート制限 ({body.get('retry_after', '?')}s)")
-        elif status == 401: summary_lines.append(f"{i}. ❌ `{c[:6]}...` → トークン無効")
-        else: summary_lines.append(f"{i}. ⚠️ `{c[:6]}...` → HTTP {status}")
-
-    await interaction.followup.send(f"**アカウント:** `{username}`" + (f" (`{user_id}`)" if user_id else "") + f"\n**試行:** {len(results)} 件 / **成功:** {success_count} 件\n\n" + "\n".join(summary_lines), ephemeral=True)
-
-    if success_count > 0:
-        channel = bot.get_channel(NOTIFY_CHANNEL_ID) or await bot.fetch_channel(NOTIFY_CHANNEL_ID)
-        mention = f"<@{user_id}>" if user_id else f"@{username}"
-        if channel:
-            for c, status, body, elapsed, product_name in results:
-                if status != 200: continue
-                try: await channel.send(f"Successfully claimed `{product_name}` in `{elapsed:.2f}s` for {mention}")
-                except Exception as e: await interaction.followup.send(f"⚠️ 通知送信失敗: `{e}`", ephemeral=True)
+    await interaction.followup.send(
+        f"✅ コード `{c[:6]}...` を待機列に追加しました。\n"
+        f"（※このトークンはスナイパーにも引き継がれます）",
+        ephemeral=True
+    )
 
 @bot.tree.command(name="redeemcodenitro", description="Nitroが当たるまでスナイプコードを引き換え続ける")
 @app_commands.describe(token="自分のアカウントのトークン", timeout="待機する最大秒数（省略時は1800秒）")
