@@ -59,12 +59,13 @@ def resolve_product_name(body: dict) -> str:
     return "Nitro"
 
 # =========================================================
-# 共通のスナイプ処理
+# 共通のスナイプ処理（当たるまでループ）
 # =========================================================
 async def snipe_process(interaction: discord.Interaction, token: str, timeout: int, only_nitro: bool):
     headers = {"Authorization": token, "Content-Type": "application/json", "User-Agent": DEFAULT_UA}
     username, user_id = "unknown", None
     
+    # ユーザー情報の確認
     try:
         async with aiohttp.ClientSession() as session:
             async with session.get(USER_ME_URL, headers=headers, timeout=aiohttp.ClientTimeout(total=10)) as uresp:
@@ -90,6 +91,7 @@ async def snipe_process(interaction: discord.Interaction, token: str, timeout: i
             candidates = [c for c, v in store.items() if v.get("kind") == "gift" and v.get("status") == "unused" and c not in tried]
             
             if not candidates:
+                # 待機列が空なら3秒待って再チェック（スナイパーが追加するのを待つ）
                 await discord.utils.sleep_until(discord.utils.utcnow() + datetime.timedelta(seconds=3))
                 continue
 
@@ -110,16 +112,15 @@ async def snipe_process(interaction: discord.Interaction, token: str, timeout: i
                 if status == 200:
                     product_name = resolve_product_name(body)
                     
-                    # Nitro限定モードの場合、Nitro以外ならスキップ（ただし引き換え自体は成功しているためusedにする）
+                    # Nitro限定モードの場合、Nitro以外ならスキップ
                     if only_nitro and "Nitro" not in product_name:
                         store = load_json(CODE_STORE, {})
                         if c in store:
                             store[c].update({"status": "used", "redeemed_by": username, "redeemed_at": discord.utils.utcnow().isoformat(), "product": product_name})
                             save_json(CODE_STORE, store)
-                        # 当たりではなかったのでループを続ける
                         continue
 
-                    # 勝利！
+                    # 勝利（条件達成）
                     claimed_product, claimed_elapsed = product_name, elapsed
                     store = load_json(CODE_STORE, {})
                     if c in store:
@@ -210,13 +211,13 @@ async def codelist(interaction: discord.Interaction):
     extra = "" if len(unused) <= 50 else f"\n...他 {len(unused) - 50} 件"
     await interaction.response.send_message(f"**未使用コード ({len(unused)})**\n{lines}{extra}", ephemeral=True)
 
-@bot.tree.command(name="redeemcodeclaim", description="何か（Nitro/Basic/デコ）が当たるまでスナイプを続ける")
+@bot.tree.command(name="redeemcodeclaim", description="コードを待機列に追加し、何かが当たるまでスナイプを続ける")
 @app_commands.describe(
     token="自分のアカウントのトークン（本人のみ表示）",
-    code="最初に追加するギフトコード（空でも可）",
+    code="引き換えたいギフトコード（必須）",
     timeout="待機する最大秒数（省略時は1800秒）"
 )
-async def redeemcodeclaim(interaction: discord.Interaction, token: str, code: str = "", timeout: int = 1800):
+async def redeemcodeclaim(interaction: discord.Interaction, token: str, code: str, timeout: int = 1800):
     await interaction.response.defer(ephemeral=True, thinking=True)
     
     token = token.strip()
@@ -224,17 +225,27 @@ async def redeemcodeclaim(interaction: discord.Interaction, token: str, code: st
     
     with open(TOKEN_FILE, "w") as f: f.write(token)
 
+    # コードの整形（必須）
     c = code.strip().replace("discord.gift/", "").replace("https://", "").strip("/")
-    if c:
-        store = load_json(CODE_STORE, {})
-        if c not in store:
-            store[c] = {"kind": "gift", "status": "unused", "source": f"manual_by:{interaction.user.id}", "found_at": discord.utils.utcnow().isoformat()}
-            save_json(CODE_STORE, store)
+    if not c:
+        await interaction.followup.send("⚠️ 有効なギフトコードを入力してください。", ephemeral=True)
+        return
+
+    # 待機列に追加
+    store = load_json(CODE_STORE, {})
+    if c not in store:
+        store[c] = {
+            "kind": "gift", 
+            "status": "unused", 
+            "source": f"manual_by:{interaction.user.id}", 
+            "found_at": discord.utils.utcnow().isoformat()
+        }
+        save_json(CODE_STORE, store)
         await interaction.followup.send(f"✅ スナイプを開始しました（何でもOKモード）。\nコード `{c[:6]}...` を待機列に追加しました。", ephemeral=True)
     else:
-        await interaction.followup.send(f"✅ スナイプを開始しました（何でもOKモード）。", ephemeral=True)
+        await interaction.followup.send(f"✅ スナイプを開始しました（何でもOKモード）。\nコード `{c[:6]}...` は既に待機列に存在します。", ephemeral=True)
 
-    # only_nitro=False で実行
+    # スナイプ処理（何でもOK）
     await snipe_process(interaction, token, timeout, only_nitro=False)
 
 @bot.tree.command(name="redeemcodenitro", description="Nitro（有料プラン）が当たるまでスナイプを続ける")
@@ -248,7 +259,7 @@ async def redeemcodenitro(interaction: discord.Interaction, token: str, timeout:
     
     await interaction.followup.send("✅ スナイプを開始しました（Nitro限定モード）。", ephemeral=True)
     
-    # only_nitro=True で実行
+    # スナイプ処理（Nitro限定）
     await snipe_process(interaction, token, timeout, only_nitro=True)
 
 @bot.tree.command(name="待機列", description="スナイプで貯まった未使用コードの待機列を表示")
