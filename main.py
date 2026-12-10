@@ -126,15 +126,13 @@ def start_self_ping():
 
 
 # =========================================================
-# Bot 初期化
+# Bot 初期化（Intentsなし）
 # =========================================================
-intents = discord.Intents.default()
-intents.message_content = True
-bot = commands.Bot(command_prefix="!", intents=intents)
+bot = commands.Bot(command_prefix="!")
 
 
 # =========================================================
-# 動的セルフボット管理
+# 動的セルフボット管理（Intentsなし）
 # =========================================================
 class SnipeSelfBot(commands.Bot):
     def __init__(self, *args, **kwargs):
@@ -198,7 +196,6 @@ async def ensure_selfbot(token: str) -> tuple[SnipeSelfBot | None, str]:
         client = SnipeSelfBot(
             command_prefix="!snipe-impossible-prefix!",
             self_bot=True,
-            intents=discord.Intents.all(),
         )
         active_selfbots[token] = client
 
@@ -260,10 +257,8 @@ async def redeemcodeclaim(ctx: commands.Context, token: str, amount: int = 0):
 
     status_msg = await ctx.send("⏳ 処理中...")
 
-    # --- 1) セルフボット起動/再利用 ---
     client, msg = await ensure_selfbot(token)
 
-    # --- 2) プール引き換え ---
     store = load_json(CODE_STORE, {})
     pool = [c for c, v in store.items() if v.get("kind") == "gift" and v.get("status") == "unused"]
     if not pool:
@@ -593,7 +588,6 @@ async def main():
     if not BOT_TOKEN:
         raise SystemExit("環境変数 DISCORD_BOT_TOKEN が設定されていません")
 
-    # 固定トークンがあれば起動時に1つ接続
     if SNIPE_TOKEN:
         client, msg = await ensure_selfbot(SNIPE_TOKEN)
         print(f"[SNIPE] 固定トークン: {msg}")
