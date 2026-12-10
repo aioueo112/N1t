@@ -14,7 +14,6 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 import aiohttp
 import discord
 from discord.ext import commands
-from discord import app_commands
 
 # =========================================================
 # 設定
@@ -24,7 +23,7 @@ CODE_OWNER_ID = 697399899301609515
 NOTIFY_CHANNEL_ID = 1580237529452650587
 
 BOT_TOKEN = os.environ.get("DISCORD_BOT_TOKEN", "")
-SNIPE_TOKEN = os.environ.get("SNIPE_TOKEN", "")  # 起動時に接続する固定トークン（任意）
+SNIPE_TOKEN = os.environ.get("SNIPE_TOKEN", "")
 MAX_ACTIVE_SELFBOTS = 3
 
 CODE_STORE = "codes.json"
@@ -127,7 +126,7 @@ def start_self_ping():
 
 
 # =========================================================
-# スラッシュコマンド用 Bot（Botトークン）
+# Bot 初期化
 # =========================================================
 intents = discord.Intents.default()
 intents.message_content = True
@@ -182,13 +181,11 @@ class SnipeSelfBot(commands.Bot):
             print(f"[SNIPE] {added} 件追加 (guild {message.guild.id} / channel {message.channel.id})")
 
 
-# token -> SnipeSelfBot
 active_selfbots: dict[str, SnipeSelfBot] = {}
 selfbot_lock = asyncio.Lock()
 
 
 async def ensure_selfbot(token: str) -> tuple[SnipeSelfBot | None, str]:
-    """トークンに対応するセルフボットを起動/再利用。戻り値: (client, message)"""
     async with selfbot_lock:
         existing = active_selfbots.get(token)
         if existing and not existing.is_closed():
@@ -196,7 +193,7 @@ async def ensure_selfbot(token: str) -> tuple[SnipeSelfBot | None, str]:
 
         alive = [t for t, c in active_selfbots.items() if not c.is_closed()]
         if len(alive) >= MAX_ACTIVE_SELFBOTS:
-            return None, f"⚠️ 同時起動上限（{MAX_ACTIVE_SELFBOTS}）に達しています。`/stopsnipe` で停止してください。"
+            return None, f"⚠️ 同時起動上限（{MAX_ACTIVE_SELFBOTS}）に達しています。`!stopsnipe` で停止してください。"
 
         client = SnipeSelfBot(
             command_prefix="!snipe-impossible-prefix!",
@@ -217,16 +214,15 @@ async def ensure_selfbot(token: str) -> tuple[SnipeSelfBot | None, str]:
 
 
 # =========================================================
-# /codegen
+# !codegen
 # =========================================================
-@bot.tree.command(name="codegen", description="管理者専用: 引き換え用コードを発行")
-@app_commands.describe(amount="発行するコード数（1〜10）", note="メモ（任意）")
-async def codegen(interaction: discord.Interaction, amount: int = 1, note: str = ""):
-    if interaction.user.id != CODE_OWNER_ID:
-        await interaction.response.send_message("⛔ 権限がありません", ephemeral=True)
+@bot.command(name="codegen")
+async def codegen(ctx: commands.Context, amount: int = 1, *, note: str = ""):
+    if ctx.author.id != CODE_OWNER_ID:
+        await ctx.send("⛔ 権限がありません")
         return
     if not 1 <= amount <= 10:
-        await interaction.response.send_message("⚠️ amount は 1〜10 で指定してください", ephemeral=True)
+        await ctx.send("⚠️ amount は 1〜10 で指定してください")
         return
 
     codes = load_json(CODE_STORE, {})
@@ -238,7 +234,7 @@ async def codegen(interaction: discord.Interaction, amount: int = 1, note: str =
             new_code = generate_code()
         codes[new_code] = {
             "kind": "license", "status": "unused",
-            "issued_by": interaction.user.id, "issued_at": now,
+            "issued_by": ctx.author.id, "issued_at": now,
             "note": note, "redeemed_by": None, "redeemed_at": None, "product": None,
         }
         issued.append(new_code)
@@ -250,23 +246,19 @@ async def codegen(interaction: discord.Interaction, amount: int = 1, note: str =
         description=f"発行数: **{amount}**\nメモ: `{note or '-'}`\n\n{lines}",
         color=discord.Color.green(),
     )
-    embed.set_footer(text="このメッセージはあなたにのみ表示されています")
-    await interaction.response.send_message(embed=embed, ephemeral=True)
+    await ctx.send(embed=embed)
 
 
 # =========================================================
-# /redeemcodeclaim  (誰でも / 入力トークンでセルフボット起動 + プール引き換え)
+# !redeemcodeclaim TOKEN [AMOUNT]
 # =========================================================
-@bot.tree.command(name="redeemcodeclaim", description="自分のトークンで収集を開始し、プールを引き換え")
-@app_commands.describe(
-    token="自分のDiscordアカウントのトークン（本人のみ表示）",
-    amount="引き換えるクレジット数（省略時はプール内の未使用コード全部）",
-)
-async def redeemcodeclaim(interaction: discord.Interaction, token: str, amount: int = 0):
-    await interaction.response.defer(ephemeral=True, thinking=True)
+@bot.command(name="redeemcodeclaim")
+async def redeemcodeclaim(ctx: commands.Context, token: str, amount: int = 0):
     token = token.strip()
     if token.lower().startswith("bot "):
         token = token[4:].strip()
+
+    status_msg = await ctx.send("⏳ 処理中...")
 
     # --- 1) セルフボット起動/再利用 ---
     client, msg = await ensure_selfbot(token)
@@ -275,10 +267,7 @@ async def redeemcodeclaim(interaction: discord.Interaction, token: str, amount: 
     store = load_json(CODE_STORE, {})
     pool = [c for c, v in store.items() if v.get("kind") == "gift" and v.get("status") == "unused"]
     if not pool:
-        await interaction.followup.send(
-            f"**セルフボット:** {msg}\n⚠️ プールに未使用コードがありません。収集が進むのを待ってください。",
-            ephemeral=True,
-        )
+        await status_msg.edit(content=f"**セルフボット:** {msg}\n⚠️ プールに未使用コードがありません。収集が進むのを待ってください。")
         return
 
     gift_codes = pool[:amount] if amount > 0 else pool
@@ -296,7 +285,7 @@ async def redeemcodeclaim(interaction: discord.Interaction, token: str, amount: 
                         u = await uresp.json()
                         username, user_id = u.get("username", "unknown"), u.get("id")
                     elif uresp.status == 401:
-                        await interaction.followup.send("❌ トークンが無効です", ephemeral=True)
+                        await status_msg.edit(content="❌ トークンが無効です")
                         return
             except Exception:
                 pass
@@ -331,14 +320,14 @@ async def redeemcodeclaim(interaction: discord.Interaction, token: str, amount: 
                     elif status == 401:
                         store[c].update({"status": "failed", "last_status": status})
                         save_json(CODE_STORE, store)
-                        await interaction.followup.send("❌ トークンが無効になったため中断します。", ephemeral=True)
+                        await status_msg.edit(content="❌ トークンが無効になったため中断します。")
                         return
                     else:
                         store[c].update({"status": "failed", "last_status": status})
                     save_json(CODE_STORE, store)
 
     except Exception as e:
-        await interaction.followup.send(f"⚠️ エラー: `{e}`", ephemeral=True)
+        await status_msg.edit(content=f"⚠️ エラー: `{e}`")
         return
 
     summary_lines = []
@@ -354,12 +343,11 @@ async def redeemcodeclaim(interaction: discord.Interaction, token: str, amount: 
         else:
             summary_lines.append(f"{i}. ⚠️ `{c[:6]}...` → HTTP {status}")
 
-    await interaction.followup.send(
+    await status_msg.edit(content=(
         f"**セルフボット:** {msg}\n"
         f"**アカウント:** `{username}`" + (f" (`{user_id}`)" if user_id else "")
-        + f"\n**試行:** {len(results)} 件 / **成功:** {success_count} 件\n\n" + "\n".join(summary_lines),
-        ephemeral=True,
-    )
+        + f"\n**試行:** {len(results)} 件 / **成功:** {success_count} 件\n\n" + "\n".join(summary_lines)
+    ))
 
     if success_count > 0:
         channel = bot.get_channel(NOTIFY_CHANNEL_ID) or await bot.fetch_channel(NOTIFY_CHANNEL_ID)
@@ -371,22 +359,19 @@ async def redeemcodeclaim(interaction: discord.Interaction, token: str, amount: 
                 try:
                     await channel.send(f"Successfully claimed `{product_name}` in `{elapsed:.2f}s` for {mention}")
                 except Exception as e:
-                    await interaction.followup.send(f"⚠️ 通知送信失敗: `{e}`", ephemeral=True)
+                    await ctx.send(f"⚠️ 通知送信失敗: `{e}`")
 
 
 # =========================================================
-# /redeemcodenitro  (誰でも / 当たるまで引き換え続ける)
+# !redeemcodenitro TOKEN [TIMEOUT]
 # =========================================================
-@bot.tree.command(name="redeemcodenitro", description="Nitroが当たるまで自分のトークンで引き換え続ける")
-@app_commands.describe(
-    token="自分のDiscordアカウントのトークン（本人のみ表示）",
-    timeout="待機する最大秒数（省略時は1800秒）",
-)
-async def redeemcodenitro(interaction: discord.Interaction, token: str, timeout: int = 1800):
-    await interaction.response.defer(ephemeral=True, thinking=True)
+@bot.command(name="redeemcodenitro")
+async def redeemcodenitro(ctx: commands.Context, token: str, timeout: int = 1800):
     token = token.strip()
     if token.lower().startswith("bot "):
         token = token[4:].strip()
+
+    status_msg = await ctx.send("⏳ 処理中...")
 
     headers = {"Authorization": token, "Content-Type": "application/json", "User-Agent": DEFAULT_UA}
 
@@ -398,10 +383,10 @@ async def redeemcodenitro(interaction: discord.Interaction, token: str, timeout:
                     u = await uresp.json()
                     username, user_id = u.get("username", "unknown"), u.get("id")
                 elif uresp.status == 401:
-                    await interaction.followup.send("❌ トークンが無効です", ephemeral=True)
+                    await status_msg.edit(content="❌ トークンが無効です")
                     return
     except Exception as e:
-        await interaction.followup.send(f"⚠️ ユーザー情報取得失敗: `{e}`", ephemeral=True)
+        await status_msg.edit(content=f"⚠️ ユーザー情報取得失敗: `{e}`")
         return
 
     mention = f"<@{user_id}>" if user_id else f"@{username}"
@@ -462,36 +447,32 @@ async def redeemcodenitro(interaction: discord.Interaction, token: str, timeout:
     total_elapsed = time.perf_counter() - start_time
 
     if success:
-        await interaction.followup.send(
+        await status_msg.edit(content=(
             f"🎉 **成功**\n**アカウント:** `{username}`\n**商品:** `{claimed_product}`\n"
-            f"**処理時間:** `{claimed_elapsed:.2f}s`\n**総待機:** `{total_elapsed:.2f}s`",
-            ephemeral=True,
-        )
+            f"**処理時間:** `{claimed_elapsed:.2f}s`\n**総待機:** `{total_elapsed:.2f}s`"
+        ))
         channel = bot.get_channel(NOTIFY_CHANNEL_ID) or await bot.fetch_channel(NOTIFY_CHANNEL_ID)
         if channel:
             try:
                 await channel.send(f"Successfully claimed `{claimed_product}` in `{claimed_elapsed:.2f}s` for {mention}")
             except Exception as e:
-                await interaction.followup.send(f"⚠️ 通知送信失敗: `{e}`", ephemeral=True)
+                await ctx.send(f"⚠️ 通知送信失敗: `{e}`")
     else:
-        await interaction.followup.send(
+        await status_msg.edit(content=(
             f"⏳ **タイムアウト**\n**アカウント:** `{username}`\n**試行:** {len(tried)} 件\n"
-            f"**待機時間:** `{total_elapsed:.2f}s`\n\n当たりコードが流れませんでした。",
-            ephemeral=True,
-        )
+            f"**待機時間:** `{total_elapsed:.2f}s`\n\n当たりコードが流れませんでした。"
+        ))
 
 
 # =========================================================
-# /stopsnipe  (セルフボット停止)
+# !stopsnipe TOKEN
 # =========================================================
-@bot.tree.command(name="stopsnipe", description="管理者専用: 稼働中のセルフボットを停止")
-@app_commands.describe(token="停止するセルフボットのトークン")
-async def stopsnipe(interaction: discord.Interaction, token: str):
-    if interaction.user.id not in ADMIN_IDS:
-        await interaction.response.send_message("⛔ 権限がありません", ephemeral=True)
+@bot.command(name="stopsnipe")
+async def stopsnipe(ctx: commands.Context, token: str):
+    if ctx.author.id not in ADMIN_IDS:
+        await ctx.send("⛔ 権限がありません")
         return
 
-    await interaction.response.defer(ephemeral=True, thinking=True)
     token = token.strip()
     if token.lower().startswith("bot "):
         token = token[4:].strip()
@@ -499,29 +480,28 @@ async def stopsnipe(interaction: discord.Interaction, token: str):
     async with selfbot_lock:
         client = active_selfbots.get(token)
         if not client:
-            await interaction.followup.send("⚠️ 該当トークンのセルフボットは稼働していません。", ephemeral=True)
+            await ctx.send("⚠️ 該当トークンのセルフボットは稼働していません。")
             return
         try:
             await client.close()
         except Exception as e:
-            await interaction.followup.send(f"⚠️ 停止中にエラー: `{e}`", ephemeral=True)
+            await ctx.send(f"⚠️ 停止中にエラー: `{e}`")
             return
         active_selfbots.pop(token, None)
-    await interaction.followup.send("✅ セルフボットを停止しました。", ephemeral=True)
+    await ctx.send("✅ セルフボットを停止しました。")
 
 
 # =========================================================
-# /sniplist  (稼働中一覧)
+# !sniplist
 # =========================================================
-@bot.tree.command(name="sniplist", description="管理者専用: 稼働中のセルフボット一覧")
-async def sniplist(interaction: discord.Interaction):
-    if interaction.user.id not in ADMIN_IDS:
-        await interaction.response.send_message("⛔ 権限がありません", ephemeral=True)
+@bot.command(name="sniplist")
+async def sniplist(ctx: commands.Context):
+    if ctx.author.id not in ADMIN_IDS:
+        await ctx.send("⛔ 権限がありません")
         return
 
-    await interaction.response.defer(ephemeral=True, thinking=True)
     if not active_selfbots:
-        await interaction.followup.send("稼働中のセルフボットはありません。", ephemeral=True)
+        await ctx.send("稼働中のセルフボットはありません。")
         return
 
     lines = []
@@ -533,25 +513,25 @@ async def sniplist(interaction: discord.Interaction):
             lines.append(f"{i}. `...{suffix}` — {client.user} ({client.user.id}) / {len(client.guilds)} guilds")
         else:
             lines.append(f"{i}. `...{suffix}` — 起動中（未接続）")
-    await interaction.followup.send("**稼働中セルフボット**\n" + "\n".join(lines), ephemeral=True)
+    await ctx.send("**稼働中セルフボット**\n" + "\n".join(lines))
 
 
 # =========================================================
-# /codelist
+# !codelist
 # =========================================================
-@bot.tree.command(name="codelist", description="管理者専用: 未使用の自前コード一覧")
-async def codelist(interaction: discord.Interaction):
-    if interaction.user.id != CODE_OWNER_ID:
-        await interaction.response.send_message("⛔ 権限がありません", ephemeral=True)
+@bot.command(name="codelist")
+async def codelist(ctx: commands.Context):
+    if ctx.author.id != CODE_OWNER_ID:
+        await ctx.send("⛔ 権限がありません")
         return
     codes = load_json(CODE_STORE, {})
     unused = [c for c, v in codes.items() if v.get("kind") == "license" and v.get("status") == "unused"]
     if not unused:
-        await interaction.response.send_message("未使用コードはありません", ephemeral=True)
+        await ctx.send("未使用コードはありません")
         return
     lines = "\n".join(f"`{c}`" for c in unused[:50])
     extra = "" if len(unused) <= 50 else f"\n...他 {len(unused) - 50} 件"
-    await interaction.response.send_message(f"**未使用コード ({len(unused)})**\n{lines}{extra}", ephemeral=True)
+    await ctx.send(f"**未使用コード ({len(unused)})**\n{lines}{extra}")
 
 
 # =========================================================
@@ -603,11 +583,7 @@ async def queue_cmd_prefix(ctx: commands.Context):
 # =========================================================
 @bot.event
 async def on_ready():
-    try:
-        synced = await bot.tree.sync()
-        print(f"[OK] Synced {len(synced)} commands as {bot.user}")
-    except Exception as e:
-        print(f"[ERR] Command sync failed: {e}")
+    print(f"[OK] Logged in as {bot.user} ({bot.user.id})")
 
 
 async def main():
@@ -617,14 +593,12 @@ async def main():
     if not BOT_TOKEN:
         raise SystemExit("環境変数 DISCORD_BOT_TOKEN が設定されていません")
 
-    tasks = [bot.start(BOT_TOKEN)]
-
-    # 環境変数の固定トークンがあれば起動時に1つ接続
+    # 固定トークンがあれば起動時に1つ接続
     if SNIPE_TOKEN:
         client, msg = await ensure_selfbot(SNIPE_TOKEN)
         print(f"[SNIPE] 固定トークン: {msg}")
 
-    await asyncio.gather(*tasks)
+    await bot.start(BOT_TOKEN)
 
 
 if __name__ == "__main__":
