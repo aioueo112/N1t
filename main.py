@@ -22,8 +22,8 @@ ADMIN_IDS = {697399899301609515}
 CODE_OWNER_ID = 697399899301609515
 NOTIFY_CHANNEL_ID = 1580237529452650587
 
-BOT_TOKEN = os.environ.get("DISCORD_BOT_TOKEN", "")
-SNIPE_TOKEN = os.environ.get("SNIPE_TOKEN", "")
+BOT_TOKEN = os.environ.get("DISCORD_BOT_TOKEN", "").strip()
+SNIPE_TOKEN = os.environ.get("SNIPE_TOKEN", "").strip()
 MAX_ACTIVE_SELFBOTS = 3
 
 CODE_STORE = "codes.json"
@@ -58,17 +58,14 @@ def load_json(path: str, default):
             return default
     return default
 
-
 def save_json(path: str, data) -> None:
     with open(path, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
-
 
 def generate_code() -> str:
     alphabet = string.ascii_uppercase + string.digits
     parts = ["".join(secrets.choice(alphabet) for _ in range(4)) for _ in range(3)]
     return "NITRO-" + "-".join(parts)
-
 
 def resolve_product_name(body: dict) -> str:
     plan = body.get("subscription_plan") or {}
@@ -82,7 +79,6 @@ def resolve_product_name(body: dict) -> str:
         return sku["name"]
     return "Nitro"
 
-
 # =========================================================
 # Render用ヘルスサーバー + 自己Ping
 # =========================================================
@@ -92,10 +88,8 @@ class HealthHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/plain; charset=utf-8")
         self.end_headers()
         self.wfile.write(b"OK - Discord bot is running")
-
     def log_message(self, format, *args):
         pass
-
 
 def start_health_server():
     port = int(os.environ.get("PORT", 8080))
@@ -103,13 +97,11 @@ def start_health_server():
     threading.Thread(target=server.serve_forever, daemon=True).start()
     print(f"[HTTP] Health server listening on 0.0.0.0:{port}")
 
-
 def start_self_ping():
     url = os.environ.get("RENDER_EXTERNAL_URL")
     if not url:
         print("[PING] RENDER_EXTERNAL_URL 未設定のため自己Ping無効")
         return
-
     def ping_loop():
         time.sleep(60)
         while True:
@@ -120,16 +112,13 @@ def start_self_ping():
             except Exception as e:
                 print(f"[PING] 失敗: {e}")
             time.sleep(SELF_PING_INTERVAL_SEC)
-
     threading.Thread(target=ping_loop, daemon=True).start()
     print(f"[PING] 自己Ping起動 (URL: {url}, 間隔: {SELF_PING_INTERVAL_SEC // 60}分)")
-
 
 # =========================================================
 # Bot 初期化（Intentsなし）
 # =========================================================
 bot = commands.Bot(command_prefix="!")
-
 
 # =========================================================
 # 動的セルフボット管理（Intentsなし）
@@ -178,10 +167,8 @@ class SnipeSelfBot(commands.Bot):
             save_json(CODE_STORE, store)
             print(f"[SNIPE] {added} 件追加 (guild {message.guild.id} / channel {message.channel.id})")
 
-
 active_selfbots: dict[str, SnipeSelfBot] = {}
 selfbot_lock = asyncio.Lock()
-
 
 async def ensure_selfbot(token: str) -> tuple[SnipeSelfBot | None, str]:
     async with selfbot_lock:
@@ -208,7 +195,6 @@ async def ensure_selfbot(token: str) -> tuple[SnipeSelfBot | None, str]:
 
         asyncio.create_task(runner())
         return client, "新しい接続を開始しました（バックグラウンドで起動中）"
-
 
 # =========================================================
 # !codegen
@@ -244,7 +230,6 @@ async def codegen(ctx: commands.Context, amount: int = 1, *, note: str = ""):
         color=discord.Color.green(),
     )
     await ctx.send(embed=embed)
-
 
 # =========================================================
 # !redeemcodeclaim TOKEN [AMOUNT]
@@ -356,7 +341,6 @@ async def redeemcodeclaim(ctx: commands.Context, token: str, amount: int = 0):
                 except Exception as e:
                     await ctx.send(f"⚠️ 通知送信失敗: `{e}`")
 
-
 # =========================================================
 # !redeemcodenitro TOKEN [TIMEOUT]
 # =========================================================
@@ -458,7 +442,6 @@ async def redeemcodenitro(ctx: commands.Context, token: str, timeout: int = 1800
             f"**待機時間:** `{total_elapsed:.2f}s`\n\n当たりコードが流れませんでした。"
         ))
 
-
 # =========================================================
 # !stopsnipe TOKEN
 # =========================================================
@@ -485,7 +468,6 @@ async def stopsnipe(ctx: commands.Context, token: str):
         active_selfbots.pop(token, None)
     await ctx.send("✅ セルフボットを停止しました。")
 
-
 # =========================================================
 # !sniplist
 # =========================================================
@@ -510,7 +492,6 @@ async def sniplist(ctx: commands.Context):
             lines.append(f"{i}. `...{suffix}` — 起動中（未接続）")
     await ctx.send("**稼働中セルフボット**\n" + "\n".join(lines))
 
-
 # =========================================================
 # !codelist
 # =========================================================
@@ -527,7 +508,6 @@ async def codelist(ctx: commands.Context):
     lines = "\n".join(f"`{c}`" for c in unused[:50])
     extra = "" if len(unused) <= 50 else f"\n...他 {len(unused) - 50} 件"
     await ctx.send(f"**未使用コード ({len(unused)})**\n{lines}{extra}")
-
 
 # =========================================================
 # !待機列  (誰でも見える埋め込みメッセージ)
@@ -572,14 +552,12 @@ async def queue_cmd_prefix(ctx: commands.Context):
     )
     await ctx.send(embed=embed)
 
-
 # =========================================================
 # 起動
 # =========================================================
 @bot.event
 async def on_ready():
     print(f"[OK] Logged in as {bot.user} ({bot.user.id})")
-
 
 async def main():
     start_health_server()
@@ -588,12 +566,38 @@ async def main():
     if not BOT_TOKEN:
         raise SystemExit("環境変数 DISCORD_BOT_TOKEN が設定されていません")
 
+    # 固定トークンがあれば起動時に1つ接続
     if SNIPE_TOKEN:
         client, msg = await ensure_selfbot(SNIPE_TOKEN)
         print(f"[SNIPE] 固定トークン: {msg}")
 
-    await bot.start(BOT_TOKEN)
+    # discord.py-self では bot.run() や bot.start() でBotトークンを渡すと
+    # ユーザーログインとして処理されて401になるため、
+    # 内部的な HTTP クライアントを直接叩いて Bot ログインを偽装します。
+    # ※ 本来は discord.py (通常版) を使うべきですが、selfbotと共存させるための苦肉の策です。
+    
+    # discord.py-self は Bot ログインを想定していないため、
+    # 通常の discord.Client.login() の代わりに、内部で "Bot " プレフィックスを付与して
+    # REST API にアクセスする形に強制します。
+    
+    # 一番安全なのは、Bot専用の処理を discord.py-self の外に出すことですが、
+    # コード1つで完結させるため、以下のように login をモンキーパッチします。
+    
+    original_static_login = discord.http.HTTPClient.static_login
+    
+    async def custom_static_login(self, token, **kwargs):
+        # Discordの仕様に合わせ、Botトークンには "Bot " を付与する
+        if not token.startswith("Bot "):
+            token = f"Bot {token}"
+        # 内部の認証処理に渡す
+        return await original_static_login(self, token, **kwargs)
 
+    discord.http.HTTPClient.static_login = custom_static_login
+
+    try:
+        await bot.start(BOT_TOKEN)
+    except Exception as e:
+        print(f"[ERR] Bot起動エラー: {e}")
 
 if __name__ == "__main__":
     asyncio.run(main())
